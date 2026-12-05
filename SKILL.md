@@ -5,12 +5,13 @@ description: >-
   prepared or audited for context-free coding agents (internal AX / Agent
   Experience / experiencia de agentes) — "prepara el workspace para agentes",
   "audita AX", "onboarding de agentes", "AGENTS.md inflado o ausente",
-  "CLAUDE.md y AGENTS.md divergen", "README de plantilla roto", "comandos o
-  scripts rotos", "secretos en docs", "el agente eligió el DDEV/prefijo/usuario
-  equivocado", "índice apunta a ficheros que no existen". Not for public web AEO.
+  "CLAUDE.md y AGENTS.md divergen", "reglas en .claude/rules o .cursor/rules",
+  "hooks rotos", "README de plantilla roto", "comandos o scripts rotos",
+  "secretos en docs", "el agente eligió el DDEV/prefijo/usuario equivocado",
+  "índice apunta a ficheros que no existen". Not for public web AEO.
 license: MIT
 metadata:
-  version: 1.0.0
+  version: 1.1.0
 ---
 
 # agent-experience (AX)
@@ -38,9 +39,10 @@ Abre solo la referencia pertinente según los hallazgos del auditor (no cargues 
 | Cuándo leerla | Referencia |
 |---|---|
 | `AGENTS.md` ausente, >150 líneas, `CLAUDE.md` divergente o monorepo | [references/agents-md-architecture.md](references/agents-md-architecture.md) |
-| Exceso de prosa de estilo, falta backpressure o drift recurrente | [references/backpressure-and-drift.md](references/backpressure-and-drift.md) |
+| Reglas *path-scoped* (`.agents/rules/`, `.claude/rules/`, `.cursor/rules/`) | [references/path-scoped-rules.md](references/path-scoped-rules.md) |
+| Prosa de estilo, hooks (`PreToolUse`/`Stop`), proporcionalidad L2 vs L4 o drift | [references/backpressure-and-drift.md](references/backpressure-and-drift.md) |
 | Perfil `wp-ddev` activo (WP+DDEV, clientes TEDUCAS, híbridos) | [references/profiles/wordpress-ddev.md](references/profiles/wordpress-ddev.md) |
-| Perfil `repo` activo (Node/TS, Python, Rust, Go, Roku, monorepos) | [references/profiles/software-repo.md](references/profiles/software-repo.md) |
+| Perfil `repo` activo (Node/TS, Python, Rust, Go, Roku, monorepos, L0–L4) | [references/profiles/software-repo.md](references/profiles/software-repo.md) |
 
 ## Phase 1 - Inventario y diagnóstico
 
@@ -57,8 +59,8 @@ Abre solo la referencia pertinente según los hallazgos del auditor (no cargues 
 
 ## Phase 3 - Router `AGENTS.md`, paridad e índice
 
-1. Crea o recorta `AGENTS.md` en raíz (**<=100–150 líneas, <=16 KB**; nunca vuelques `/init` sin curar): qué es el proyecto, límites duros, comandos de verificación, enlace a tabla de hechos, índice y skills.
-2. **Paridad `CLAUDE.md`:** `ln -s AGENTS.md CLAUDE.md` o adaptador `CLAUDE.md` <=25 líneas importando `@AGENTS.md`.
+1. Crea o recorta `AGENTS.md` en raíz (**<=100–150 líneas, <=16 KB**; nunca vuelques `/init` sin curar). Ajusta el nivel a la escala real: **L2** basta en repos pequeños de 1 sesión; escala a **L3–L4** (reglas *path-scoped*, tipos estrictos, hooks) solo cuando la complejidad o deriva lo justifiquen.
+2. **Paridad `CLAUDE.md` y reglas:** `ln -s AGENTS.md CLAUDE.md` (o adaptador <=25 líneas con `@AGENTS.md`); si usas reglas por ruta, centralízalas en `.agents/rules/*.md` con symlinks a `.claude/rules/*.md` (`paths:`) y `.cursor/rules/*.mdc` (`globs:` string).
 3. **Índice (`AGENTS.md` o `docs/README.md`):** marca cada fila `existe` / `no existe (pendiente)` / `verificado AAAA-MM-DD`; solo marca `existe` tras `test -f`.
 4. **Skills:** en skills locales verifica `SKILL.md` en mayúsculas, cero symlinks rotos y cómo invocarlas.
 5. **Reaudita:** ejecuta `audit.py <workspace>` hasta exit 0.

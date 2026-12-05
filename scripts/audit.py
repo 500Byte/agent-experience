@@ -51,6 +51,45 @@ AGENTS_FAIL_BYTES = 32 * 1024
 CLAUDE_ADAPTER_MAX_LINES = 25
 
 MCP_CONFIG_NAMES = (".mcp.json", "opencode.json", ".cursor/mcp.json")
+HOOKS_CONFIG_NAMES = (
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".gemini/config/hooks.json",
+)
+RULES_DIR_NAMES = (".agents/rules", ".claude/rules", ".cursor/rules")
+LOCKFILE_NAMES = (
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
+    "pdm.lock",
+    "Cargo.lock",
+    "go.sum",
+    "composer.lock",
+)
+RUNTIME_PIN_FILES = (
+    ".nvmrc",
+    ".node-version",
+    ".python-version",
+    "mise.toml",
+    ".tool-versions",
+    "rust-toolchain.toml",
+    "Dockerfile",
+    "docker-compose.yml",
+    "compose.yml",
+    ".devcontainer/devcontainer.json",
+)
+HOOK_SCRIPT_RE = re.compile(
+    r"""(?:^|[\s"'])(?:\./)?((?:\.claude/hooks|scripts|hooks)/[A-Za-z0-9_./-]+\.(?:sh|py|mjs|cjs|js|ts))"""
+)
+FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---", re.DOTALL)
+YAML_LIST_GLOBS_RE = re.compile(r"(?m)^globs\s*:\s*(?:\[|\s*\n\s*-\s+)")
+YAML_PATHS_KEY_RE = re.compile(r"(?m)^paths\s*:")
+JSONC_LINE_COMMENT_RE = re.compile(r"(?m)^\s*//.*$")
+JSONC_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
 REPO_MANIFEST_NAMES = (
     "package.json",
     "pyproject.toml",
@@ -1080,6 +1119,240 @@ def check_core(scan: WorkspaceScan) -> list[CheckResult]:
                     )
                 )
 
+    # 9. rules.hygiene (path-scoped rules across .agents/rules, .claude/rules, .cursor/rules)
+    results.extend(_check_rules_hygiene(root))
+
+    # 10. hooks.hygiene (.claude/settings.json, .gemini/config/hooks.json)
+    results.extend(_check_hooks_hygiene(root))
+
+    return results
+
+
+def _check_rules_hygiene(root: Path) -> list[CheckResult]:
+    """Validate path-scoped rules directories for multi-harness portability pitfalls."""
+    existing_dirs = [(rel, root / rel) for rel in RULES_DIR_NAMES if (root / rel).is_dir()]
+    if not existing_dirs:
+        return []
+
+    results: list[CheckResult] = []
+    canonical_stems: set[str] = set()
+    agents_rules_dir = root / ".agents" / "rules"
+    if agents_rules_dir.is_dir():
+        try:
+            for item in agents_rules_dir.iterdir():
+                if item.is_file() or item.is_symlink():
+                    canonical_stems.add(item.stem)
+        except OSError:
+            pass
+
+    total_entries = 0
+    rule_fails = 0
+    for rel_dir, d in existing_dirs:
+        try:
+            entries = sorted(d.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir() and not entry.is_symlink():
+                continue
+            total_entries += 1
+            entry_rel = f"{rel_dir}/{entry.name}"
+            if entry.is_symlink() and not entry.exists():
+                rule_fails += 1
+                results.append(
+                    CheckResult(
+                        id="rules.hygiene",
+                        profile="core",
+                        status="FAIL",
+                        message=f"broken rule symlink: {entry_rel}",
+                        fix=f"Fix or remove broken symlink {entry_rel}.",
+                        evidence=[entry_rel],
+                    )
+                )
+                continue
+
+            if rel_dir == ".claude/rules":
+                if entry.suffix == ".mdc":
+                    rule_fails += 1
+                    results.append(
+                        CheckResult(
+                            id="rules.hygiene",
+                            profile="core",
+                            status="FAIL",
+                            message=f"Claude Code skips .mdc rule files: {entry_rel}",
+                            fix=f"Replace {entry_rel} with a .md symlink targeting ../../.agents/rules/{entry.stem}.md.",
+                            evidence=[entry_rel],
+                        )
+                    )
+                    continue
+                if entry.suffix == ".md":
+                    txt = safe_read_text(entry) or ""
+                    fm = FRONTMATTER_RE.match(txt)
+                    if not fm or not YAML_PATHS_KEY_RE.search(fm.group(1)):
+                        results.append(
+                            CheckResult(
+                                id="rules.hygiene",
+                                profile="core",
+                                status="WARN",
+                                message=f"{entry_rel} lacks YAML 'paths:' frontmatter (loads always-on as context bloat)",
+                                fix=f"Add a 'paths:' list in {entry_rel} frontmatter to scope it on demand.",
+                                evidence=[entry_rel],
+                            )
+                        )
+                if not entry.is_symlink() and entry.stem in canonical_stems:
+                    results.append(
+                        CheckResult(
+                            id="rules.hygiene",
+                            profile="core",
+                            status="WARN",
+                            message=f"{entry_rel} is a regular copy duplicating .agents/rules/{entry.stem}.md",
+                            fix=f"Replace {entry_rel} with relative symlink `ln -sfn ../../.agents/rules/{entry.stem}.md {entry_rel}`.",
+                            evidence=[entry_rel],
+                        )
+                    )
+
+            elif rel_dir == ".cursor/rules":
+                if entry.suffix == ".md":
+                    rule_fails += 1
+                    results.append(
+                        CheckResult(
+                            id="rules.hygiene",
+                            profile="core",
+                            status="FAIL",
+                            message=f"Cursor ignores plain .md files under .cursor/rules/: {entry_rel}",
+                            fix=f"Rename or symlink {entry_rel} as .cursor/rules/{entry.stem}.mdc.",
+                            evidence=[entry_rel],
+                        )
+                    )
+                    continue
+                if entry.suffix == ".mdc":
+                    txt = safe_read_text(entry) or ""
+                    fm = FRONTMATTER_RE.match(txt)
+                    if fm and YAML_LIST_GLOBS_RE.search(fm.group(1)):
+                        rule_fails += 1
+                        results.append(
+                            CheckResult(
+                                id="rules.hygiene",
+                                profile="core",
+                                status="FAIL",
+                                message=f"{entry_rel} defines 'globs:' as a YAML list (Cursor requires a comma-separated string)",
+                                fix=f"Change 'globs:' in {entry_rel} to a single comma-separated string (e.g. globs: \"**/*.ts,**/*.tsx\").",
+                                evidence=[entry_rel],
+                            )
+                        )
+                if not entry.is_symlink() and entry.stem in canonical_stems:
+                    results.append(
+                        CheckResult(
+                            id="rules.hygiene",
+                            profile="core",
+                            status="WARN",
+                            message=f"{entry_rel} is a regular copy duplicating .agents/rules/{entry.stem}.md",
+                            fix=f"Replace {entry_rel} with relative symlink `ln -sfn ../../.agents/rules/{entry.stem}.md {entry_rel}`.",
+                            evidence=[entry_rel],
+                        )
+                    )
+
+    if rule_fails == 0:
+        results.append(
+            CheckResult(
+                id="rules.hygiene",
+                profile="core",
+                status="PASS",
+                message=f"{total_entries} path-scoped rule file(s) checked, 0 broken links or format errors",
+            )
+        )
+    return results
+
+
+def _extract_hook_commands(data: object) -> list[str]:
+    cmds: list[str] = []
+    if isinstance(data, dict):
+        if isinstance(data.get("command"), str):
+            cmds.append(data["command"])
+        for v in data.values():
+            cmds.extend(_extract_hook_commands(v))
+    elif isinstance(data, list):
+        for item in data:
+            cmds.extend(_extract_hook_commands(item))
+    return cmds
+
+
+def _check_hooks_hygiene(root: Path) -> list[CheckResult]:
+    """Validate harness hook config JSON, secret hygiene, and local hook script paths."""
+    existing = [(rel, root / rel) for rel in HOOKS_CONFIG_NAMES if (root / rel).is_file()]
+    if not existing:
+        return []
+
+    results: list[CheckResult] = []
+    hook_fails = 0
+    checked_scripts = 0
+
+    for rel, cfg in existing:
+        raw = safe_read_text(cfg)
+        if raw is None:
+            continue
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            hook_fails += 1
+            results.append(
+                CheckResult(
+                    id="hooks.hygiene",
+                    profile="core",
+                    status="FAIL",
+                    message=f"invalid JSON in {rel}: line {exc.lineno}",
+                    fix=f"Fix JSON syntax error in {rel}.",
+                    evidence=[f"{rel}:{exc.lineno}"],
+                )
+            )
+            continue
+
+        for key_path in _find_mcp_json_secrets(data):
+            hook_fails += 1
+            results.append(
+                CheckResult(
+                    id="hooks.hygiene",
+                    profile="core",
+                    status="FAIL",
+                    message=f"literal secret in {rel} at {key_path} (value hidden)",
+                    fix=f"Move literal secret out of {rel} ({key_path}) into an environment variable.",
+                    evidence=[f"{rel}:{key_path}"],
+                )
+            )
+
+        hooks_section = data.get("hooks") if isinstance(data, dict) else None
+        if hooks_section is not None:
+            for cmd in _extract_hook_commands(hooks_section):
+                normalized = re.sub(
+                    r"\$\{?CLAUDE_PROJECT_DIR\}?/", "", cmd
+                )
+                for m in HOOK_SCRIPT_RE.finditer(normalized):
+                    rel_script = m.group(1)
+                    if _is_placeholder_token(rel_script):
+                        continue
+                    checked_scripts += 1
+                    if not (root / rel_script).exists():
+                        hook_fails += 1
+                        results.append(
+                            CheckResult(
+                                id="hooks.hygiene",
+                                profile="core",
+                                status="FAIL",
+                                message=f"hook script '{rel_script}' referenced in {rel} does not exist",
+                                fix=f"Create '{rel_script}' or fix the hook command path in {rel}.",
+                                evidence=[f"{rel} -> {rel_script}"],
+                            )
+                        )
+
+    if hook_fails == 0:
+        results.append(
+            CheckResult(
+                id="hooks.hygiene",
+                profile="core",
+                status="PASS",
+                message=f"{len(existing)} hook config(s) valid JSON, {checked_scripts} hook script(s) verified, 0 literal secrets",
+            )
+        )
     return results
 
 
@@ -1649,7 +1922,176 @@ def check_repo(scan: WorkspaceScan) -> list[CheckResult]:
                 )
             )
 
+    # 5. repo.static_gates (tsconfig strictness + pre-commit/CI gates)
+    tsconfig_path = root / "tsconfig.json"
+    if tsconfig_path.is_file():
+        ts_raw = safe_read_text(tsconfig_path) or ""
+        ts_clean = JSONC_BLOCK_COMMENT_RE.sub("", JSONC_LINE_COMMENT_RE.sub("", ts_raw))
+        strict_enabled: bool | None = None
+        try:
+            ts_data = json.loads(ts_clean)
+            if isinstance(ts_data, dict):
+                co = ts_data.get("compilerOptions")
+                if isinstance(co, dict) and "strict" in co:
+                    strict_enabled = bool(co.get("strict"))
+                else:
+                    strict_enabled = False
+        except json.JSONDecodeError:
+            if re.search(r'"strict"\s*:\s*true', ts_clean):
+                strict_enabled = True
+            else:
+                strict_enabled = False
+
+        if strict_enabled:
+            results.append(
+                CheckResult(
+                    id="repo.static_gates",
+                    profile="repo",
+                    status="PASS",
+                    message="tsconfig.json enables compilerOptions.strict",
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    id="repo.static_gates",
+                    profile="repo",
+                    status="WARN",
+                    message="tsconfig.json does not enable compilerOptions.strict",
+                    fix='Enable "strict": true in tsconfig.json compilerOptions so agents catch type/null bugs deterministically.',
+                    evidence=["tsconfig.json"],
+                )
+            )
+
+    ci_gates: list[str] = []
+    if (root / ".pre-commit-config.yaml").is_file():
+        ci_gates.append(".pre-commit-config.yaml")
+    if (root / ".husky").is_dir():
+        ci_gates.append(".husky/")
+    if (root / "lefthook.yml").is_file() or (root / ".lefthook.yml").is_file():
+        ci_gates.append("lefthook.yml")
+    if (root / ".gitlab-ci.yml").is_file():
+        ci_gates.append(".gitlab-ci.yml")
+    wf_dir = root / ".github" / "workflows"
+    if wf_dir.is_dir():
+        try:
+            if any(p.suffix in (".yml", ".yaml") for p in wf_dir.iterdir() if p.is_file()):
+                ci_gates.append(".github/workflows/")
+        except OSError:
+            pass
+    if ci_gates:
+        results.append(
+            CheckResult(
+                id="repo.static_gates",
+                profile="repo",
+                status="PASS",
+                message=f"automated CI/pre-commit gates present ({', '.join(ci_gates)})",
+            )
+        )
+
+    # 6. repo.repro_env (lockfile + pinned runtime/container)
+    found_locks = [lf for lf in LOCKFILE_NAMES if (root / lf).is_file()]
+    found_pins = [pf for pf in RUNTIME_PIN_FILES if (root / pf).is_file()]
+    has_pkg_deps = False
+    if root_pkg_raw:
+        try:
+            rp = json.loads(root_pkg_raw)
+            if isinstance(rp, dict):
+                if isinstance(rp.get("engines"), dict) and rp["engines"]:
+                    found_pins.append("package.json:engines")
+                if bool(rp.get("dependencies")) or bool(rp.get("devDependencies")):
+                    has_pkg_deps = True
+        except json.JSONDecodeError:
+            pass
+    pyproject_raw = safe_read_text(root / "pyproject.toml")
+    if pyproject_raw and re.search(r"(?m)^\s*requires-python\s*=", pyproject_raw):
+        found_pins.append("pyproject.toml:requires-python")
+
+    if found_locks or found_pins:
+        parts: list[str] = []
+        if found_locks:
+            parts.append(f"lockfile={found_locks[0]}")
+        if found_pins:
+            parts.append(f"runtime={found_pins[0]}")
+        results.append(
+            CheckResult(
+                id="repo.repro_env",
+                profile="repo",
+                status="PASS",
+                message=f"reproducible environment signals present ({', '.join(parts)})",
+            )
+        )
+    elif has_pkg_deps:
+        results.append(
+            CheckResult(
+                id="repo.repro_env",
+                profile="repo",
+                status="WARN",
+                message="package.json declares dependencies without a committed lockfile",
+                fix="Commit a lockfile (pnpm-lock.yaml, package-lock.json, bun.lock, or yarn.lock) for reproducible agent installs.",
+                evidence=["package.json"],
+            )
+        )
+
     return results
+
+
+def compute_readiness(checks: list[CheckResult], active_profiles: list[str]) -> dict[str, str]:
+    """Derive grounded L0-L4 AX maturity level from deterministic check results (no vanity score)."""
+    fail_ids = {c.id for c in checks if c.status == "FAIL"}
+    pass_ids = {c.id for c in checks if c.status == "PASS"}
+    warn_count = sum(1 for c in checks if c.status == "WARN")
+    fail_count = sum(1 for c in checks if c.status == "FAIL")
+
+    if "agents.exists" in fail_ids or "secrets.scan" in fail_ids:
+        return {
+            "level": "L0",
+            "label": "Unprepared",
+            "next": "Create a lean AGENTS.md router and remove literal secrets to reach L1/L2.",
+        }
+    if fail_count > 0:
+        return {
+            "level": "L1",
+            "label": "Foundational",
+            "next": "Resolve all FAIL findings to reach L2 (Documented).",
+        }
+
+    has_parity = "claude.parity" in pass_ids
+    has_backpressure = (
+        "repo.backpressure" in pass_ids
+        or ("wp-ddev" in active_profiles and "wp.ddev_urls" in pass_ids)
+    )
+    has_repro_or_static = (
+        "repo.repro_env" in pass_ids
+        or "repo.static_gates" in pass_ids
+        or ("wp-ddev" in active_profiles and "wp.ddev_urls" in pass_ids)
+    )
+    if not (has_parity and has_backpressure and has_repro_or_static):
+        return {
+            "level": "L2",
+            "label": "Documented",
+            "next": "Add CLAUDE.md parity, verification commands, and reproducible env/static gates to reach L3 (optional for small single-session repos).",
+        }
+
+    has_guardrails = (
+        "rules.hygiene" in pass_ids
+        or "hooks.hygiene" in pass_ids
+        or any(
+            c.id == "repo.static_gates" and c.status == "PASS" and "CI/pre-commit" in c.message
+            for c in checks
+        )
+    )
+    if warn_count == 0 and has_guardrails:
+        return {
+            "level": "L4",
+            "label": "Guarded",
+            "next": "Keep audit.py --strict in CI and periodically prune rules/scaffolding that are no longer load-bearing.",
+        }
+    return {
+        "level": "L3",
+        "label": "Standardized",
+        "next": "Clear remaining WARNs and add CI/pre-commit gates, path-scoped rules, or hooks to reach L4 (only when repo complexity justifies it).",
+    }
 
 
 def run_audit(root: Path, profile: str = "auto") -> dict:
@@ -1682,10 +2124,12 @@ def run_audit(root: Path, profile: str = "auto") -> dict:
         "warn": sum(1 for c in checks if c.status == "WARN"),
         "fail": sum(1 for c in checks if c.status == "FAIL"),
     }
+    readiness = compute_readiness(checks, active)
 
     return {
         "workspace": str(resolved),
         "profiles_active": active,
+        "readiness": readiness,
         "summary": summary,
         "checks": [asdict(c) for c in checks],
     }
@@ -1693,7 +2137,11 @@ def run_audit(root: Path, profile: str = "auto") -> dict:
 
 def format_text(report: dict) -> str:
     """Render report dict as human- and agent-readable text with remediation hints."""
-    lines = [f"PROFILES: {', '.join(report['profiles_active'])}"]
+    r = report["readiness"]
+    lines = [
+        f"PROFILES: {', '.join(report['profiles_active'])}",
+        f"READINESS: {r['level']} ({r['label']})",
+    ]
     for chk in report["checks"]:
         line = f"{chk['status']} [{chk['id']}] {chk['message']}"
         if chk["status"] in ("WARN", "FAIL") and chk.get("fix"):

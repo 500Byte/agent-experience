@@ -362,7 +362,11 @@ class TestCoreAudit(unittest.TestCase):
                 rc_normal = audit.main([str(root), "--profile", "core", "--json"])
             self.assertEqual(rc_normal, 0)
             payload = json.loads(buf.getvalue())
-            self.assertEqual(set(payload.keys()), {"workspace", "profiles_active", "summary", "checks"})
+            self.assertEqual(
+                set(payload.keys()),
+                {"workspace", "profiles_active", "readiness", "summary", "checks"},
+            )
+            self.assertIn(payload["readiness"]["level"], ("L0", "L1", "L2", "L3", "L4"))
             self.assertEqual(payload["summary"]["fail"], 0)
             self.assertGreaterEqual(payload["summary"]["warn"], 1)
             for chk in payload["checks"]:
@@ -855,6 +859,192 @@ class TestDeferredMinors(unittest.TestCase):
                 write_text(root / ".gitignore", f"{pattern}\n")
                 c = checks_by_id(audit.run_audit(root, profile="core"))["secrets.gitignore"]
                 self.assertEqual(c[0]["status"], "PASS", f"pattern={pattern} got {c}")
+
+
+class TestV11Features(unittest.TestCase):
+    def test_rules_hygiene_healthy_one_rules_folder_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "# Router\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            write_text(
+                root / ".agents" / "rules" / "ts.md",
+                '---\nalwaysApply: false\nglobs: "*.ts,*.tsx"\npaths:\n  - "**/*.ts"\n  - "**/*.tsx"\n---\n# TS Rule\n',
+            )
+            (root / ".claude" / "rules").mkdir(parents=True)
+            (root / ".cursor" / "rules").mkdir(parents=True)
+            os.symlink("../../.agents/rules/ts.md", root / ".claude" / "rules" / "ts.md")
+            os.symlink("../../.agents/rules/ts.md", root / ".cursor" / "rules" / "ts.mdc")
+
+            report = audit.run_audit(root, profile="core")
+            c = checks_by_id(report)["rules.hygiene"]
+            self.assertTrue(all(x["status"] == "PASS" for x in c), c)
+
+    def test_rules_hygiene_catches_wrong_extensions_yaml_list_globs_missing_paths_and_dupes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "# Router\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            write_text(root / ".agents" / "rules" / "api.md", "---\npaths:\n  - api/**\n---\n# API\n")
+            # 1) .claude/rules/*.mdc -> FAIL
+            write_text(root / ".claude" / "rules" / "bad.mdc", "# Bad\n")
+            # 2) .claude/rules/*.md without paths: -> WARN, and duplicate regular copy of api.md -> WARN
+            write_text(root / ".claude" / "rules" / "api.md", "---\nalwaysApply: true\n---\n# Copy\n")
+            # 3) .cursor/rules/*.md -> FAIL
+            write_text(root / ".cursor" / "rules" / "plain.md", "# Plain\n")
+            # 4) .cursor/rules/*.mdc with YAML list globs -> FAIL
+            write_text(
+                root / ".cursor" / "rules" / "listglobs.mdc",
+                "---\nglobs:\n  - '*.ts'\n  - '*.tsx'\n---\n# List globs\n",
+            )
+            # 5) broken symlink -> FAIL
+            os.symlink("../../.agents/rules/ghost.md", root / ".claude" / "rules" / "ghost.md")
+
+            c = checks_by_id(audit.run_audit(root, profile="core"))["rules.hygiene"]
+            fails = [x for x in c if x["status"] == "FAIL"]
+            warns = [x for x in c if x["status"] == "WARN"]
+            self.assertGreaterEqual(len(fails), 4, c)
+            self.assertGreaterEqual(len(warns), 2, c)
+            for item in fails + warns:
+                self.assertTrue(item["fix"], item)
+
+    def test_hooks_hygiene_validates_claude_settings_json_scripts_and_secrets(self) -> None:
+        # Healthy hook referencing existing script via $CLAUDE_PROJECT_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "# Router\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            write_text(root / ".claude" / "hooks" / "guard.sh", "#!/usr/bin/env bash\nexit 0\n")
+            write_text(
+                root / ".claude" / "settings.json",
+                json.dumps(
+                    {
+                        "hooks": {
+                            "PreToolUse": [
+                                {
+                                    "matcher": "Bash",
+                                    "hooks": [
+                                        {
+                                            "type": "command",
+                                            "command": 'bash "$CLAUDE_PROJECT_DIR/.claude/hooks/guard.sh"',
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+            )
+            c = checks_by_id(audit.run_audit(root, profile="core"))["hooks.hygiene"]
+            self.assertTrue(all(x["status"] == "PASS" for x in c), c)
+
+        # Broken hook script + literal secret in settings.json -> FAIL, zero secret leak
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "# Router\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            write_text(
+                root / ".claude" / "settings.json",
+                json.dumps(
+                    {
+                        "env": {"API_TOKEN": "sk-proj-HookLeak987654321"},
+                        "hooks": {
+                            "Stop": [
+                                {
+                                    "hooks": [
+                                        {"type": "command", "command": "bash .claude/hooks/missing.sh"}
+                                    ]
+                                }
+                            ]
+                        },
+                    }
+                ),
+            )
+            report = audit.run_audit(root, profile="core")
+            c = checks_by_id(report)["hooks.hygiene"]
+            fails = [x for x in c if x["status"] == "FAIL"]
+            self.assertGreaterEqual(len(fails), 2, c)
+            self.assertNotIn("sk-proj-HookLeak987654321", json.dumps(report))
+
+    def test_repo_static_gates_and_repro_env(self) -> None:
+        # Non-strict tsconfig + dependencies without lockfile -> WARNs
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(
+                root / "package.json",
+                json.dumps({"name": "web", "scripts": {"test": "vitest"}, "dependencies": {"react": "^19"}}),
+            )
+            write_text(root / "tsconfig.json", json.dumps({"compilerOptions": {"strict": False}}))
+            write_text(root / "AGENTS.md", "# Web\nRun `npm test`.\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            by_id = checks_by_id(audit.run_audit(root, profile="auto"))
+            self.assertEqual(by_id["repo.static_gates"][0]["status"], "WARN", by_id)
+            self.assertEqual(by_id["repo.repro_env"][0]["status"], "WARN", by_id)
+
+        # Strict tsconfig (with JSONC comment) + lockfile + CI workflow -> PASS
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(
+                root / "package.json",
+                json.dumps({"name": "web", "scripts": {"test": "vitest"}, "dependencies": {"react": "^19"}}),
+            )
+            write_text(root / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+            write_text(root / ".nvmrc", "22\n")
+            write_text(
+                root / "tsconfig.json",
+                '// comment\n{\n  "compilerOptions": {\n    "strict": true\n  }\n}\n',
+            )
+            write_text(root / ".github" / "workflows" / "ci.yml", "name: CI\n")
+            write_text(root / "AGENTS.md", "# Web\nRun `npm test`.\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            by_id = checks_by_id(audit.run_audit(root, profile="auto"))
+            self.assertTrue(all(x["status"] == "PASS" for x in by_id["repo.static_gates"]), by_id)
+            self.assertTrue(all(x["status"] == "PASS" for x in by_id["repo.repro_env"]), by_id)
+
+    def test_readiness_levels_l0_to_l4_deterministic_progression(self) -> None:
+        # L0: missing AGENTS.md
+        with tempfile.TemporaryDirectory() as tmp:
+            r0 = audit.run_audit(Path(tmp), profile="core")
+            self.assertEqual(r0["readiness"]["level"], "L0")
+
+        # L1: AGENTS.md exists but has FAIL (bloated >250L)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "\n".join(f"r{i}" for i in range(260)) + "\n")
+            r1 = audit.run_audit(root, profile="core")
+            self.assertEqual(r1["readiness"]["level"], "L1")
+
+        # L2: 0 FAIL, basic documented repo (missing CLAUDE.md -> WARN, no static/repro)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "AGENTS.md", "# Small Repo\n")
+            r2 = audit.run_audit(root, profile="core")
+            self.assertEqual(r2["readiness"]["level"], "L2")
+
+        # L3: 0 FAIL, CLAUDE.md parity PASS + backpressure PASS + lockfile, but has a WARN (.env without .env.example)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "package.json", json.dumps({"name": "a", "scripts": {"test": "vitest"}}))
+            write_text(root / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+            write_text(root / ".env", "KEY=1\n")
+            write_text(root / ".gitignore", ".env\n")
+            write_text(root / "AGENTS.md", "# App\nRun `npm test`.\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            r3 = audit.run_audit(root, profile="auto")
+            self.assertEqual(r3["readiness"]["level"], "L3", r3)
+
+        # L4: L3 + 0 WARN + path-scoped rules or CI/hooks
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write_text(root / "package.json", json.dumps({"name": "a", "scripts": {"test": "vitest"}}))
+            write_text(root / "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+            write_text(root / ".nvmrc", "22\n")
+            write_text(root / ".github" / "workflows" / "ci.yml", "name: CI\n")
+            write_text(root / "AGENTS.md", "# App\nRun `npm test`.\n")
+            os.symlink("AGENTS.md", root / "CLAUDE.md")
+            r4 = audit.run_audit(root, profile="auto")
+            self.assertEqual(r4["readiness"]["level"], "L4", r4)
+            self.assertIn("READINESS: L4", audit.format_text(r4))
 
 
 if __name__ == "__main__":

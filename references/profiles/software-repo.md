@@ -16,7 +16,20 @@ Cargar esta guía cuando `audit.py` active el perfil `repo` (Node/TS, Python, Ru
 4. **Arquitectura no obvia (breve):**
    - Documenta solo las restricciones que un agente NO puede deducir leyendo `ls` (límites de red/SSRF, puertos fijos, qué capa es fuente de verdad, comandos prohibidos o destructivos). Evita repetir listados exhaustivos de carpetas que caducan rápido.
 5. **Monorepos (`repo.monorepo_hint`):**
-   - Para cada paquete activo bajo `apps/*` o `packages/*`, inclúyelo en la tabla del `AGENTS.md` raíz o añade un `AGENTS.md` anidado (<80 líneas) con sus comandos propios.
+   - Para cada paquete activo bajo `apps/*`, `packages/*` o `"workspaces"` de `package.json`, inclúyelo en la tabla del `AGENTS.md` raíz o añade un `AGENTS.md` anidado (<80 líneas) con sus comandos propios.
+6. **Gates estáticos y entorno reproducible (`repo.static_gates`, `repo.repro_env`):**
+   - Si existe `tsconfig.json`, activar `"strict": true` en `compilerOptions` (evita bugs silenciosos de tipos/`any`).
+   - Fijar lockfile (`pnpm-lock.yaml`, `package-lock.json`, `bun.lock`, `uv.lock`, `Cargo.lock`, `go.sum`) y versión de runtime (`.nvmrc`, `.python-version`, `mise.toml`, `engines`, `Dockerfile`/`devcontainer.json`).
+   - En repos multi-agente o con CI (nivel **L3–L4**), añadir pre-commit/CI (`.github/workflows/`, `.pre-commit-config.yaml`, `.husky/`, `lefthook.yml`) con `audit.py . --strict`. En repos pequeños de una sola sesión, detenerse en **L2** es deliberado y óptimo.
+
+## Niveles de madurez AX (`READINESS: L0–L4`, sin *vanity scores*)
+
+`audit.py` deriva el nivel únicamente de gates mecánicos verificados:
+- **L0 (`Unprepared`):** falta `AGENTS.md` o hay secretos literales.
+- **L1 (`Foundational`):** existe `AGENTS.md`, pero quedan hallazgos `FAIL`.
+- **L2 (`Documented`):** `0 FAIL` (óptimo para repos pequeños de una sesión).
+- **L3 (`Standardized`):** L2 + paridad `CLAUDE.md` + backpressure declarado + entorno reproducible o gate estático.
+- **L4 (`Guarded`):** L3 + `0 WARN` + guardrails mecánicos (CI/pre-commit, reglas *path-scoped* o hooks válidos).
 
 ## Paridad entre harnesses en repos de código
 

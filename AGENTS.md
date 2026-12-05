@@ -23,8 +23,9 @@ python3 scripts/audit.py . --strict
 | [scripts/audit.py](scripts/audit.py) | Read-only multi-profile AX auditor | verificado 2026-12-04 |
 | [scripts/audit.sh](scripts/audit.sh) | Bash compatibility shim for `scripts/audit.py` | verificado 2026-12-04 |
 | [evals/check.sh](evals/check.sh) | Full regression suite (unittest + ephemeral CLI checks) | verificado 2026-12-04 |
-| [evals/test_audit.py](evals/test_audit.py) | Stdlib unittest coverage (33 tests) | verificado 2026-12-04 |
+| [evals/test_audit.py](evals/test_audit.py) | Stdlib unittest coverage (38 tests) | verificado 2026-12-04 |
 | [references/agents-md-architecture.md](references/agents-md-architecture.md) | Context budgets, L0/L1/L2 hierarchy, `CLAUDE.md` parity | verificado 2026-12-04 |
-| [references/backpressure-and-drift.md](references/backpressure-and-drift.md) | Hooks/linters vs prose, teaching errors, anti-drift | verificado 2026-12-04 |
+| [references/path-scoped-rules.md](references/path-scoped-rules.md) | Layer 1.5 One Rules Folder (`.agents/rules` -> Claude/Cursor symlinks) | verificado 2026-12-04 |
+| [references/backpressure-and-drift.md](references/backpressure-and-drift.md) | Hooks/linters vs prose, proportionality (L2 vs L4), anti-drift | verificado 2026-12-04 |
 | [references/profiles/software-repo.md](references/profiles/software-repo.md) | Software repo & monorepo AX profile | verificado 2026-12-04 |
 | [references/profiles/wordpress-ddev.md](references/profiles/wordpress-ddev.md) | WordPress + DDEV + hybrid monorepo profile | verificado 2026-12-04 |

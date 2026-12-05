@@ -7,10 +7,23 @@ Guía de *Harness Engineering* para mover garantías fuera de la prosa hacia ver
 > *"Una regla en `AGENTS.md` orienta; un linter, test o hook obliga."*
 
 - Los modelos tratan la prosa como sugerencia de alta prioridad, no como configuración dura. Si un agente ignora una regla por tercera vez, el fallo suele ser que **no era una regla de texto, sino un invariante sin verificador**.
-- **Regla práctica de migración:**
-  - Formato, imports, nombres, tipos, límites de arquitectura → mover a **linter / typecheck / structural test** y sustituir 100 líneas de prosa en `AGENTS.md` por 1 línea con el comando verificable.
-  - Guardrails de ciclo de vida obligatorios (no commitear `.env`, validar antes de push) → **hooks** (`pre-commit`, hooks del harness) en lugar de súplicas en mayúsculas.
-  - Decisiones contextuales, trade-offs y mapa de documentación → permanecen en `AGENTS.md` / `docs/`.
+- **Regla práctica de migración (escalera de controles):**
+  1. **Guía contextual y mapa** → `AGENTS.md` (<100–150 líneas) o `.agents/rules/*.md` con `paths:` (*path-scoped*).
+  2. **Estilo, tipos, imports y contratos estructurales** → **linter / typecheck (`strict: true`) / tests rápidos**, sustituyendo prosa en `AGENTS.md` por 1 línea con el comando verificable.
+  3. **Guardrails no negociables de ciclo de vida** → **hooks deterministas** en `.claude/settings.json` (auditados por `hooks.hygiene` para validar JSON, secretos y existencia de scripts):
+     - `PreToolUse`: bloquea comandos peligrosos o ediciones prohibidas independientemente del modelo.
+     - `Stop` (exit code `2`): impide dar por terminada la tarea si fallan tests/linters.
+     - `InstructionsLoaded`: útil para depurar qué archivos de contexto se cargaron realmente.
+
+## Proporcionalidad del coste (Fowler + Anthropic)
+
+Más scaffolding no es siempre mejor AX. Un experimento documentado en `martinfowler.com` midió que añadir un harness continuo en bucle sobre un modelo frontera capaz multiplicó el coste **~7×** ($2,68 vs. $0,41) y los tokens **~10,5×** sin mejorar el resultado (mientras un **gate final determinista** sí protegió calidad a coste mínimo).
+
+| Escala del proyecto | Nivel AX objetivo | Qué incluir | Qué evitar (peso muerto) |
+|---|---|---|---|
+| **Pequeño / 1 sesión** (<500 archivos, CRUD o utilidad) | **L2 (`Documented`)** | `AGENTS.md` <100L + `CLAUDE.md` symlink + comando rápido de test/lint | `init.sh`, `feature_list.json`, hooks complejos o reglas divididas innecesarias |
+| **Multi-agente / monorepo / alta deriva** | **L3–L4 (`Standardized`/`Guarded`)** | `.agents/rules/` *path-scoped*, `tsconfig` strict, lockfile + runtime fijado, hooks `PreToolUse`/`Stop`, `audit.py --strict` en CI | Prosa larga duplicando linters o `AGENTS.md` >200 líneas |
+| **Build greenfield multi-día** (supera ventanas de contexto) | **L4 + Handoff** | `init.sh`, log de progreso, `feature_list.json` en JSON (el agente solo cambia `passes`, nunca reescribe tests) y commits limpios | Mantener scaffolding cuando el modelo ya no lo necesita (podarlo periódicamente con A/B) |
 
 ## Mensajes de error que enseñan (*Teaching Errors*)
 

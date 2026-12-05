@@ -7,7 +7,8 @@
     "AGENTS.md está inflado y los agentes lo ignoran",
     "CLAUDE.md y AGENTS.md divergen en este repo",
     "audita la experiencia de agentes de este repositorio",
-    "revisa si hay comandos rotos o secretos en los docs del repo"
+    "revisa si hay comandos rotos o secretos en los docs del repo",
+    "organiza las reglas en .claude/rules y .cursor/rules sin duplicar ni inflar AGENTS.md"
   ],
   "near_miss": [
     "crea una skill",
