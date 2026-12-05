@@ -1,0 +1,24 @@
+{
+  "positive": [
+    "prepara el workspace para agentes",
+    "audita AX de este cliente",
+    "el agente eligió el DDEV equivocado",
+    "onboarding de agentes para ipxxx.academy",
+    "AGENTS.md está inflado y los agentes lo ignoran",
+    "CLAUDE.md y AGENTS.md divergen en este repo",
+    "audita la experiencia de agentes de este repositorio",
+    "revisa si hay comandos rotos o secretos en los docs del repo"
+  ],
+  "near_miss": [
+    "crea una skill",
+    "haz un deploy del plugin",
+    "trae prod a local",
+    "agrega llms.txt y endpoints markdown para crawlers de IA en la web pública",
+    "escribe tests unitarios para la API REST"
+  ],
+  "holdout": [
+    "el índice apunta a ficheros que no existen",
+    "el workspace no tiene AGENTS.md y el agente no sabe dónde está el DDEV",
+    "este monorepo tiene AGENTS.md de 600 líneas y scripts que ya no existen"
+  ]
+}
